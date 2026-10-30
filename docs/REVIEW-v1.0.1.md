@@ -1,0 +1,81 @@
+# FileDeck v1.0.1 — independent code review and bug-fix release
+
+Date: 2026-10-23. Scope: every Kotlin source under `app/src/main/java`, the manifest, resources, Gradle files and
+unit tests of v1.0.0 (≈8,700 lines). Verification was compile + unit tests + lint + code reading; no device or
+emulator was available (see "Needs a device test").
+
+Line numbers in the findings table refer to the **v1.0.0** sources.
+
+## Findings fixed
+
+| # | File:line (v1.0.0) | Severity | What was wrong | Fix |
+|---|---|---|---|---|
+| 1 | `data/repo/TrashRepository.kt:101-103, 133` | High | `restore()` and `reconcile()` deleted the Room record whenever the trashed file was not found, including when its SD card was merely unmounted. `reconcile()` then treats buckets without a record as orphans and deletes them when the card is back — permanent loss of trashed items. | `isVolumeMounted(path)`: records on an unmounted volume are left alone; `restore()` reports "storage not available" instead of dropping the record. |
+| 2 | `archive/ArchiveExtractor.kt:88` | High | `if (target.exists()) target.delete()` — extraction always overwrote existing files; the `KEEP_BOTH` policy passed by `FileActions.extract` was ignored, so "Extract to…" into a populated folder silently replaced files. | New `ExistingFilePolicy` (REPLACE / SKIP / KEEP_BOTH) parameter; `OperationRunner` maps the operation's `ConflictPolicy` (ASK falls back to KEEP_BOTH, the non-destructive choice). `ExtractResult.existingSkipped` added. Covered by `ArchiveExtractorTest`. |
+| 3 | `data/db/Daos.kt:14-15` | High | `@Insert(onConflict = REPLACE)` on `indexed_files`. SQLite does not fire DELETE triggers for rows evicted by REPLACE unless `recursive_triggers` is on, so Room's external-content FTS sync left the old docid in `indexed_files_fts` for every re-indexed file. Each 12-hourly rebuild grew the FTS index by the whole file count. | `upsertAll` is now a `@Transaction` that deletes by path (chunks of 400) and inserts; triggers fire normally. No schema change. |
+| 4 | `ops/OperationRunner.kt:107, 118, 127-131` | High | (a) A failed `COMPRESS` did not `break`, so `createZip` was re-attempted once per selected item. (b) After a `BombException` or compress failure the remaining items stayed `PENDING`, so the final state was computed as `CANCELLED` and the summary/notification said "Cancelled" instead of "Failed". | `failRemaining()` marks the rest `FAILED` with the reason; a `stop` flag ends the loop after one compress attempt or a bomb abort. |
+| 5 | `ops/OperationRunner.kt:124-126` | Medium | The `CancellationException` handler called a suspend DAO method from an already-cancelled scope; Room's `withContext` throws before writing, so the cancelled item stayed `RUNNING` in the journal. | `withContext(NonCancellable) { dao.updateItem(...) }`. |
+| 6 | `ops/FileOperationService.kt:60-66, 75-82` | Medium | Any exception escaping `runner.run` (DB failure outside the per-item handlers) was uncaught in `scope.launch` and would crash the process. Separately, if `startForeground` threw (background-start restriction / Android 15 budget) the service kept running after `startForegroundService`, which the system punishes with `ForegroundServiceDidNotStartInTimeException`. | `drain()` and the per-op job catch non-cancellation exceptions and mark the op `FAILED`; `inForeground` flag — when `startForeground` is refused the service stops itself in `onStartCommand` and the journal resumes on next launch. |
+| 7 | `data/repo/PermissionRepository.kt:64-72` | Medium | `runtimePermissionsToRequest()` returned an empty array on API 30–32, so a user who declined All files access had no way to grant `READ_EXTERNAL_STORAGE`; the documented limited (media) mode was unreachable there. On 34+ the request omitted `READ_MEDIA_VISUAL_USER_SELECTED`, so the system dialog did not offer partial access. | Per-API arrays: 34+ adds `READ_MEDIA_VISUAL_USER_SELECTED`; 30–32 requests `READ_EXTERNAL_STORAGE`. |
+| 8 | `ui/browse/BrowseViewModel.kt:46` | Medium | `BrowseState.parent` for path `/` returned `/` again, so `onBack()` consumed every Back press forever once the user walked up from a non-volume path (favourite under app storage, deep link). | `parent` is null for `/`, empty path or a volume root. Unit-tested (`BrowseStateParentTest`). |
+| 9 | `ops/FileOperationService.kt:92-103`, `ops/OperationRepository.kt:106-117` | Medium | Cancelling an operation that was paused on a conflict left `OperationRunner.conflict` set, so the dialog stayed on screen; answering it set the op back to `PENDING` and resurrected the cancelled job. | Service `cancel()` clears the matching conflict; `resolveConflict()`/`resume()` are no-ops unless the op is still `PENDING`. |
+| 10 | `data/repo/SearchRepository.kt:65-67` | Medium | FTS `MATCH` ran over both indexed columns, so a query matching a folder name ("Camera") returned every file under it ahead of name matches. Hidden second bug found by the new test: the tokenizer regex `[^\p{L}\p{N}]+` split on Devanagari combining marks (category `M`), turning नमस्ते into `नमस* त*`, which can never all match the single token unicode61 indexes — Hindi names only matched via the slower LIKE pass. | Query building extracted to `SearchRepository.ftsQuery()` / `likePattern()`: tokens are `\p{L}\p{M}\p{N}` runs, each emitted as `name:token*`. Tested against `"`, `*`, `-`, `:`, FTS keywords and Devanagari. |
+| 11 | `data/repo/MediaStoreRepository.kt:129-141` | Medium | MediaStore can hold stale duplicate rows for one `_data` path; the category lists key `LazyColumn` items by path, so a duplicate would throw "Key was already used". | Paths de-duplicated while reading the cursor. |
+| 12 | `MainActivity.kt:71-76` | Medium | Operations paused by the Android 15 dataSync `onTimeout` were left in `TIME_LIMIT`; the notification says "Open FileDeck to continue" but opening the app did nothing until the user found Retry. | `OperationDao.resumeTimedOut()` re-queues them on launch and starts the service. |
+| 13 | `ops/OperationRunner.kt:319-323` | Low | `extractItem` returned `DONE` with reason "N unsafe entries were skipped", but the reason was only stored on the item and never shown (the UI lists FAILED/SKIPPED items only). | A DONE result with a note sets the operation message when no error message exists; `summaryFor` shows it. |
+| 14 | `domain/ArchiveBombGuard.kt:51-52` | Low | `capForFreeSpace(0)` (StatFs failure) produced a 0-byte cap, so every archive was reported as a bomb. | Non-positive free space falls back to the 64 GB hard cap. Tested. |
+| 15 | `data/repo/CleanRepository.kt:96` | Low | Minimum size "Any" (0) made all 0-byte files a duplicate group with 0 B reclaimable. | `minSize.coerceAtLeast(1)`. |
+| 16 | `data/prefs/UserPrefsRepository.kt:20` | Low | A corrupt preferences file makes `dataStore.data` throw; `MainViewModel.prefs` is `stateIn(Eagerly)`, so the app would crash-loop while the splash is held. | `ReplaceFileCorruptionHandler { emptyPreferences() }`. |
+| 17 | `MainActivity.kt:148-153` | Low | `POST_NOTIFICATIONS` was requested on every cold start while denied; the `notificationAsked` preference existed but was never used. | Prompt once, then `setNotificationAsked(true)`. |
+| 18 | `ui/viewer/ViewerScreens.kt:147-153, 176` | Low | On a >2 MB (or unreadable) text file the screen awaited a 4 s snackbar before handing off to another app; `File(path).length()` ran during composition on the main thread. | Toast + immediate hand-off + pop; size is read with the text on `Dispatchers.IO`. Wording distinguishes the size limit from other failures. |
+| 19 | `ui/common/FileDialogs.kt:92` | Low | Compressing a single dotfile (`.bashrc`) proposed the archive name `.zip`. | `ifBlank { "archive" }`. |
+| 20 | `ui/components/FileIcons.kt:49-57` | Low | Category tints (e.g. `#1565C0`, `#C62828`) reach only ≈2.3:1 against the dark surface `#131318`; icons are the only visual category cue in lists. | Dark surfaces (detected from `colorScheme.surface.luminance()`, so a forced dark theme is covered) use 200/300-level tones (≥3:1). |
+| 21 | `ui/settings/SettingsScreen.kt:180-187` | Low | `Switch(onCheckedChange=…)` inside a `clickable` row exposed two focusable targets to TalkBack for one setting. | Row is `toggleable(role = Switch)`; the `Switch` has `onCheckedChange = null`. |
+| 22 | `res/values-hi/strings.xml:95, 100, 31` | Low | `action_extract_to` was "यहाँ निकालें…" (= "Extract here"), identical to `action_extract_here`; `action_dismiss` and `banner_dismiss` were "हटाएँ" (= "Delete"), the same word as the destructive action next to them. | Reworded: "किसी फ़ोल्डर में निकालें…", "खारिज करें", "बंद करें". |
+| 23 | `ui/search/SearchScreen.kt:112` | Low | Between a keystroke and the 120 ms debounce `searching` was false and `results` empty, so "No matches" flashed before every search (spec §6.4: no misleading empty state). | `setQuery` sets `searching = true` for a non-blank query. |
+
+Totals: 4 High, 8 Medium, 11 Low (23 findings, all fixed). No library versions were changed; the Room schema is unchanged (still version 1).
+
+## Items reviewed and judged acceptable as-is
+
+- **Manifest / permissions.** `INTERNET` and `ACCESS_NETWORK_STATE` removed with `tools:node="remove"`; merged release manifest contains no `INTERNET` (verified with `aapt2 dump permissions`). `READ_EXTERNAL_STORAGE maxSdkVersion=32`, `WRITE_EXTERNAL_STORAGE maxSdkVersion=29`, `requestLegacyExternalStorage` for API 29, `MANAGE_EXTERNAL_STORAGE` gated by `Environment.isExternalStorageManager()` on 30+. `WAKE_LOCK`/`RECEIVE_BOOT_COMPLETED` come from WorkManager.
+- **Foreground service.** `startForeground` is called in `onCreate` (well within 5 s), with `FOREGROUND_SERVICE_TYPE_DATA_SYNC` on Q+; `foregroundServiceType="dataSync"` and `FOREGROUND_SERVICE_DATA_SYNC` declared; `onTimeout(startId, fgsType)` checkpoints and stops. Notification channels are created before `startForeground`; `POST_NOTIFICATIONS` is checked before `notify()`; `FOREGROUND_SERVICE_IMMEDIATE`, `setOnlyAlertOnce`, ≤1 update/s.
+- **WorkManager.** Default initializer removed in the manifest and `Configuration.Provider` + `HiltWorkerFactory` supplied; unique names with sensible policies (periodic `KEEP`, duplicate scan `REPLACE`, index-now `KEEP`); `BatteryNotLow` constraints.
+- **Room.** `exportSchema = true` with `app/schemas/.../1.json` present; destructive fallback is acceptable because every table is a cache or journal; enum converters are tolerant of unknown values. FTS4 external-content table with `unicode61`.
+- **FTS/LIKE injection.** User input never reaches the FTS parser raw (only letter/mark/digit tokens, now column-scoped); LIKE escapes `\`, `%`, `_` with `ESCAPE '\'`.
+- **Path traversal and symlinks.** `PathNormalizer` rejects absolute paths, drive letters, `..` escapes and NUL, then re-checks canonical containment; the walker, copier, deleter, indexer and zip creator never follow symlinked directories; the archive being written is excluded from itself.
+- **Decompression bomb guard.** Declared sizes checked before writing, observed bytes while writing, 100:1 ratio, entry cap, free-space cap; partial `.filedeck-part` files are deleted on abort (tested).
+- **Conflict resolution.** KEEP_BOTH names come from `ConflictNameGenerator` with an existence check at the moment of use; `copyOrMove` refuses copying a folder into itself or a descendant; REPLACE refuses file/folder type mismatches; moves are copy → size verify → delete.
+- **Partial-failure reporting.** Per-item state and reason persisted; `DONE/PARTIAL/FAILED` derived from counters; retry resets only FAILED items.
+- **Trash.** Same-volume rename into `.FileDeckTrash/<uuid>/` with `.nomedia`; app-private copy fallback with delete-after-copy and rollback; restore to a unique sibling name when the original name is taken; purge worker reconciles first.
+- **Hidden files / `.nomedia`.** Hidden directories are skipped by the indexer, live search and empty-folder scan; hidden files are indexed and listed when the toggle is on.
+- **FileProvider.** `external-path`, `root-path`, `files-path`, `cache-path` with `.` cover primary storage, SD cards and app-private files; URIs are created inside `runCatching`; `FLAG_GRANT_READ_URI_PERMISSION` plus `ClipData` for multi-share; `ActivityNotFoundException` handled with a `*/*` chooser fallback.
+- **Arithmetic and locale.** All byte math is `Long`; percentages via `Double` and clamped; `Formatters.size` uses the locale's decimal separator; `%x` hex formatting is not localised by Java. Hindi strings use positional placeholders that match English in count and type.
+- **Compose/lifecycle.** Every flow is collected with `collectAsStateWithLifecycle`; all `LazyColumn`/grid lists use path or primary-key keys with `contentType`; Browse path and scroll offsets survive rotation (`SavedStateHandle`, `rememberSaveable`); `BackHandler`s are scoped to selection/sub-folder state. Listings show a progress bar, never "empty", while loading.
+- **Accessibility.** Icon buttons and chips carry `contentDescription`s or labels; rows are ≥56 dp; progress indicators and the storage meter expose percentages; Material 3 chips and icon buttons enforce 48 dp touch targets.
+- Minor observations left unchanged (cache-only impact): `deletePathAndChildren` uses an unescaped LIKE prefix, so a path containing `_`/`%` may remove a few extra index/recents rows; the hash cache prunes entries by scan date rather than last use; opening an `.apk` hands off to the package installer, which will refuse because `REQUEST_INSTALL_PACKAGES` is intentionally not declared.
+
+## Needs a device test (not verifiable without hardware)
+
+1. Foreground service on API 34/35: type enforcement, `onTimeout` → `TIME_LIMIT` → automatic resume on next launch, and behaviour when the dataSync budget is exhausted (the service now stops itself if `startForeground` is refused).
+2. Permission flows: All files access settings page on 30+; MEDIA_ONLY on 30–32 via `READ_EXTERNAL_STORAGE`; partial photo access on 34+; `POST_NOTIFICATIONS` single prompt.
+3. Removable SD card: creation of `.FileDeckTrash` on the card, rename-based trash, eject/re-insert with trashed items (records must persist and restore afterwards), cross-volume move verify-then-delete.
+4. MediaStore bundle-argument queries on API 26–29 OEM providers (limit/sort honoured or ignored).
+5. Release build at runtime: R8 full mode with kotlinx.serialization routes, Hilt, Room FTS triggers and Commons Compress reflection-free paths — the signed APK builds and verifies but was not launched.
+6. Index rebuild performance with the delete-then-insert upsert on 100k+ files, and FTS `name:` column filter on the device's SQLite build.
+7. UI: 200 % font scale (the conflict dialog's three buttons in one row may need wrapping), TalkBack reading order, dark-theme contrast of the new tints, two-pane layout ≥600 dp, predictive back.
+8. Thumbnails for HEIC/video via Coil, archive browsing/extraction of real-world 7z and tar.gz, Zip64 archives > 4 GB.
+
+## Verification
+
+```
+./gradlew clean assembleDebug testDebugUnitTest lintDebug assembleRelease --console=plain
+BUILD SUCCESSFUL in 1m 9s
+```
+
+- Unit tests: 51 (37 existing + 14 new), 0 failures.
+- Lint: 0 errors, 59 warnings (PluralsCandidate, GradleDependency/NewerVersionAvailable — versions are pinned by `BUILD_CONVENTIONS.md`, OldTargetApi, ObsoleteSdkInt, UnusedAttribute).
+- Compiler warnings: none introduced; the pre-existing ones are Java-deprecation notes (`GzipCompressorInputStream(InputStream, Boolean)`, `ContextCompat.getExternalFilesDirs`) and Kotlin's "annotation target" notices on `@ApplicationContext` constructor parameters — neither indicates a bug.
+- Release APK: `release/FileDeck-v1.0.1.apk`, 2,571,343 bytes, SHA-256 `977981edef7ec4ba09adea1a7b3fbb3372cf20e1e6611c6bf0eebeaa60ed1c96` (in `FileDeck-v1.0.1.apk.sha256`); `apksigner verify --print-certs`: v2 scheme verified, signer `CN=FileManager, OU=Mobile, O=Biofield Power`, certificate SHA-256 `10636fec…1b4edf` — identical to v1.0.0, so it installs as an update.
+- Merged release manifest: `versionCode=2`, `versionName=1.0.1`, zero occurrences of `INTERNET`.
+- v1.0.0 artifacts left in place in `release/`.
