@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.2 — 2026-10-30
+
+Bug-fix release (versionCode 3). One dependency added, no new permissions, no network code.
+
+- **7z archives work.** `ArchiveReader` and `ArchiveExtractor` use Commons Compress's `SevenZFile`, whose LZMA/LZMA2
+  decoder lives in the *optional* `org.tukaani:xz` artefact that was not on the classpath, so opening any real 7z
+  file would have thrown `NoClassDefFoundError` at runtime (the ProGuard `-dontwarn org.tukaani.xz.**` hid the gap).
+  Added `org.tukaani:xz:1.10` (the version Commons Compress 1.28.0 declares). New `SevenZTests` write LZMA2, LZMA,
+  BZip2 and copy-method 7z archives with the same library and list, extract, preview and traversal-guard them through
+  the app's own classes; the LZMA2 codec is verified present in the release `classes.dex`.
+- Conflict dialog: Skip / Keep both / Replace now wrap onto a second line at large font scales instead of being
+  clipped (review item 7).
+- README: "Screenshots: coming soon" replaced with a description of every screen; "Still needs a phone" section lists
+  the device-only items from the v1.0.1 review.
+- Tests: 57 unit tests (was 51).
+- Release: `release/FileDeck-v1.0.2.apk` + `.sha256`, signed with the same `FileManager` key (installs as an update).
+
 ## 1.0.1 — 2026-10-23
 
 Bug-fix release from an independent code review (see `docs/REVIEW-v1.0.1.md`). No new features, no dependency changes.

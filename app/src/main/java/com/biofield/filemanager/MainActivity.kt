@@ -10,8 +10,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
@@ -23,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -208,7 +212,9 @@ private fun ConflictDialogHost(vm: MainViewModel) {
             }
         },
         confirmButton = {
-            Row {
+            // FlowRow so the three actions wrap onto a second line at large font scales (review item 7)
+            // instead of being clipped off the dialog's right edge.
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { vm.resolveConflict(ConflictPolicy.SKIP, applyAll) }) { Text(stringResource(R.string.conflict_skip)) }
                 TextButton(onClick = { vm.resolveConflict(ConflictPolicy.KEEP_BOTH, applyAll) }) { Text(stringResource(R.string.conflict_keep_both)) }
                 TextButton(onClick = { vm.resolveConflict(ConflictPolicy.REPLACE, applyAll) }) { Text(stringResource(R.string.conflict_replace)) }

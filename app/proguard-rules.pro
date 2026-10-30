@@ -7,8 +7,7 @@
 -keepclassmembers class com.biofield.filemanager.** { *** Companion; }
 -keepclasseswithmembers class com.biofield.filemanager.** { kotlinx.serialization.KSerializer serializer(...); }
 
-# Apache Commons Compress references optional codecs we do not ship.
--dontwarn org.tukaani.xz.**
+# Apache Commons Compress references optional codecs we do not ship (org.tukaani:xz IS shipped for 7z/LZMA2).
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.brotli.dec.**
 -dontwarn org.objectweb.asm.**
