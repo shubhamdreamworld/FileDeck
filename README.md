@@ -119,3 +119,7 @@ API 34/35, the permission flows per API level, removable SD-card trash and cross
 queries on API 26–29 OEM providers, the release build at runtime (R8 full mode; the LZMA2 codec is confirmed present
 in the release `classes.dex`), index rebuild on 100k+ files, TalkBack order and 200 % font scale on the remaining
 screens, HEIC/video thumbnails, real-world tar.gz and Zip64 archives > 4 GB.
+
+## Licence
+
+Meera Ventures' own code is under the MIT License (see LICENSE). Libraries it uses keep their own licences.
